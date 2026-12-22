@@ -1,0 +1,460 @@
+Option Explicit
+Public Sub InstallMemoPad()
+    On Error GoTo Failed
+    If ApplyMemoPad() Then MsgBox "備忘録を追加しました。追加した導入用モジュールを削除して保存し、Excelを開き直してください。Ctrl + Alt + M で開きます。", vbInformation
+    Exit Sub
+Failed:
+    MsgBox Err.Description, vbExclamation, "備忘録"
+End Sub
+Public Function ApplyMemoPad() As Boolean
+    Dim wb As Workbook, project As Object, engine As Object, formPart As Object, designer As Object, c As Object
+    Dim bookCode As Object, oldBookCode As String, sh As Worksheet, existing As Object
+    Dim changedBook As Boolean, errText As String, oldAlerts As Boolean, oldEvents As Boolean
+    Set wb = ThisWorkbook
+    If wb.ReadOnly Then Err.Raise 5, , "編集できるアドインを開いてください。"
+    Set project = wb.VBProject
+    For Each existing In project.VBComponents
+        If existing.Name = "MemoPadForm" Or existing.Name = "MemoPadEngine" Then Err.Raise 5, , "備忘録は導入済みか、名前が重複しています。"
+        If existing.CodeModule.CountOfLines > 0 And existing.Name <> "MemoInstallTest" Then
+            If existing.Name <> "MemoPadInstaller" Then
+                If InStr(1, existing.CodeModule.Lines(1, existing.CodeModule.CountOfLines), """^%m""", vbTextCompare) > 0 And InStr(1, existing.CodeModule.Lines(1, existing.CodeModule.CountOfLines), "MemoEngineText", vbTextCompare) = 0 Then Err.Raise 5, , "Ctrl + Alt + M が既存コードで使われています。"
+            End If
+        End If
+    Next existing
+    For Each sh In wb.Worksheets
+        If sh.Name = "MemoStorage" Then Err.Raise 5, , "既存のメモシートがあります。変更していません。"
+    Next sh
+    Set sh = Nothing
+    Set bookCode = project.VBComponents(wb.CodeName).CodeModule
+    If bookCode.CountOfLines > 0 Then oldBookCode = bookCode.Lines(1, bookCode.CountOfLines)
+    oldAlerts = Application.DisplayAlerts
+    oldEvents = Application.EnableEvents
+    On Error GoTo Failed
+    Application.EnableEvents = False
+    Set sh = wb.Worksheets.Add(After:=wb.Worksheets(wb.Worksheets.Count))
+    sh.Name = "MemoStorage"
+    sh.Range("A1:D1").Value = Array("Title", "Body", "Pinned", "Updated")
+    sh.Visible = xlSheetVeryHidden
+    Set engine = project.VBComponents.Add(1)
+    engine.Name = "MemoPadEngine"
+    MemoReplaceCode engine.CodeModule, MemoEngineText()
+    Set formPart = project.VBComponents.Add(3)
+    formPart.Name = "MemoPadForm"
+    formPart.Properties("Caption") = "備忘録"
+    formPart.Properties("Width") = 520
+    formPart.Properties("Height") = 425
+    formPart.Properties("BackColor") = RGB(244, 246, 249)
+    formPart.Properties("StartUpPosition") = 1
+    Set designer = formPart.Designer
+    Set c = MemoAddControl(designer, "Label", "Head", Array(14, 10, 480, 29), "備忘録   /   MEMO")
+    c.BackColor = RGB(19,43,66)
+    c.ForeColor = vbWhite
+    c.Font.Size = 15
+    c.Font.Bold = True
+    c.TextAlign = 1
+    Set c = MemoAddControl(designer, "Label", "LeftPanel", Array(14, 49, 165, 20), "メモ一覧")
+    c.Font.Size = 11
+    c.Font.Bold = True
+    Set c = MemoAddControl(designer, "Label", "CountLabel", Array(136, 49, 43, 20), "0 件")
+    c.TextAlign = 3
+    c.ForeColor = RGB(94,111,127)
+    Set c = MemoAddControl(designer, "TextBox", "SearchBox", Array(14, 72, 165, 23), "")
+    c.ControlTipText = "件名と本文から検索"
+    c.IMEMode = 1
+    Set c = MemoAddControl(designer, "ListBox", "NotesList", Array(14, 101, 165, 225), "")
+    c.ColumnCount = 2
+    c.ColumnWidths = "160 pt;0 pt"
+    c.IntegralHeight = False
+    Set c = MemoAddControl(designer, "CommandButton", "NewButton", Array(14, 333, 165, 26), "＋ 新規メモ")
+    c.BackColor = RGB(225,234,242)
+    c.ForeColor = RGB(19,43,66)
+    Set c = MemoAddControl(designer, "Label", "TitleLabel", Array(192, 49, 180, 17), "件名")
+    c.Font.Bold = True
+    Set c = MemoAddControl(designer, "TextBox", "TitleBox", Array(192, 67, 302, 25), "")
+    c.MaxLength = 150
+    c.IMEMode = 1
+    Set c = MemoAddControl(designer, "CheckBox", "PinBox", Array(192, 101, 142, 21), "上部に固定")
+    c.ForeColor = RGB(19,43,66)
+    Set c = MemoAddControl(designer, "Label", "UpdatedLabel", Array(340, 104, 154, 17), "新しいメモ")
+    c.TextAlign = 3
+    c.ForeColor = RGB(94,111,127)
+    c.Font.Size = 8
+    Set c = MemoAddControl(designer, "Label", "BodyLabel", Array(192, 128, 302, 17), "本文")
+    c.Font.Bold = True
+    Set c = MemoAddControl(designer, "TextBox", "BodyBox", Array(192, 147, 302, 179), "")
+    c.MultiLine = True
+    c.EnterKeyBehavior = True
+    c.ScrollBars = 2
+    c.WordWrap = True
+    c.MaxLength = 32767
+    c.IMEMode = 1
+    Set c = MemoAddControl(designer, "CommandButton", "CopyButton", Array(192, 333, 78, 26), "本文コピー")
+    c.BackColor = RGB(231,236,242)
+    Set c = MemoAddControl(designer, "CommandButton", "DeleteButton", Array(275, 333, 62, 26), "削除")
+    c.BackColor = RGB(231,236,242)
+    Set c = MemoAddControl(designer, "CommandButton", "SaveButton", Array(342, 333, 78, 26), "保存")
+    c.BackColor = RGB(19,43,66)
+    c.ForeColor = vbWhite
+    c.Font.Bold = True
+    Set c = MemoAddControl(designer, "CommandButton", "CloseButton", Array(425, 333, 69, 26), "閉じる")
+    c.BackColor = RGB(231,236,242)
+    Set c = MemoAddControl(designer, "Label", "StatusLabel", Array(14, 367, 480, 18), "")
+    c.ForeColor = RGB(94,111,127)
+    c.Font.Size = 9
+    MemoReplaceCode formPart.CodeModule, MemoFormText()
+    changedBook = True
+    MemoHook bookCode, "Workbook_Open", "", "MemoRegister"
+    MemoHook bookCode, "Workbook_AddinInstall", "", "MemoRegister"
+    MemoHook bookCode, "Workbook_AddinUninstall", "", "MemoUnregister"
+    MemoHook bookCode, "Workbook_BeforeClose", "Cancel As Boolean", "If Not MemoMayClose() Then Cancel = True: Exit Sub"
+    MemoHookCloseEnd bookCode
+    Application.EnableEvents = oldEvents
+    ApplyMemoPad = True
+    Exit Function
+Failed:
+    errText = Err.Description
+    On Error Resume Next
+    If changedBook Then MemoReplaceCode bookCode, oldBookCode
+    If Not formPart Is Nothing Then project.VBComponents.Remove formPart
+    If Not engine Is Nothing Then project.VBComponents.Remove engine
+    If Not sh Is Nothing Then
+        Application.DisplayAlerts = False
+        sh.Delete
+    End If
+    Application.DisplayAlerts = oldAlerts
+    Application.EnableEvents = oldEvents
+    On Error GoTo 0
+    Err.Raise 5, , errText
+End Function
+Private Function MemoAddControl(ByVal designer As Object, ByVal kind As String, ByVal name As String, ByVal bounds As Variant, ByVal caption As String) As Object
+    Dim c As Object
+    Set c = designer.Controls.Add("Forms." & kind & ".1", name, True)
+    c.Move bounds(0), bounds(1), bounds(2), bounds(3)
+    c.Font.Name = "Meiryo UI"
+    c.Font.Size = 10
+    If kind <> "TextBox" And kind <> "ListBox" Then c.Caption = caption
+    If kind = "Label" Then
+        c.BackStyle = 1
+        c.BackColor = RGB(244,246,249)
+        c.ForeColor = RGB(19,43,66)
+    ElseIf kind = "TextBox" Or kind = "ListBox" Then
+        c.BackColor = vbWhite
+        c.ForeColor = RGB(19,43,66)
+    End If
+    Set MemoAddControl = c
+End Function
+Private Sub MemoReplaceCode(ByVal code As Object, ByVal content As String)
+    If code.CountOfLines > 0 Then code.DeleteLines 1, code.CountOfLines
+    If Len(content) > 0 Then code.AddFromString content
+End Sub
+Private Sub MemoHook(ByVal code As Object, ByVal procedure As String, ByVal declaration As String, ByVal action As String)
+    Dim line As Long, declarationText As String
+    On Error Resume Next
+    line = code.ProcBodyLine(procedure, 0)
+    On Error GoTo 0
+    If line = 0 Then
+        code.InsertLines code.CountOfLines + 1, vbCrLf & "Private Sub " & procedure & "(" & declaration & ")" & vbCrLf & "    " & action & vbCrLf & "End Sub"
+    Else
+        declarationText = code.Lines(line, 1)
+        If Right$(Trim$(declarationText), 1) = "_" Then Err.Raise 5, , "複数行のイベント宣言は先に確認してください。"
+        If procedure = "Workbook_BeforeClose" And InStr(1, declarationText, "Cancel As Boolean", vbTextCompare) = 0 Then Err.Raise 5, , "既存の終了イベントの引数を確認してください。"
+        code.InsertLines line + 1, "    " & action
+    End If
+End Sub
+Private Sub MemoHookCloseEnd(ByVal code As Object)
+    Dim lastLine As Long
+    lastLine = code.ProcBodyLine("Workbook_BeforeClose", 0)
+    Do While LCase$(Trim$(code.Lines(lastLine, 1))) <> "end sub"
+        lastLine = lastLine + 1
+        If lastLine > code.CountOfLines Then Err.Raise 5, , "終了イベントを確認できません。"
+    Loop
+    code.InsertLines lastLine, "    If Not Cancel Then MemoUnregister"
+End Sub
+Private Function MemoEngineText() As String
+    Dim s As String
+    s = s & "Option Explicit" & vbCrLf
+    s = s & "Private Const MEMO_SHEET As String = ""MemoStorage""" & vbCrLf
+    s = s & "Private Const MEMO_KEY As String = ""^%m""" & vbCrLf
+    s = s & "Private isBound As Boolean" & vbCrLf
+    s = s & "Public Sub MemoRegister()" & vbCrLf
+    s = s & "    If isBound Then Exit Sub" & vbCrLf
+    s = s & "    Application.OnKey MEMO_KEY, ""'"" & Replace(ThisWorkbook.Name, ""'"", ""''"") & ""'!MemoToggle""" & vbCrLf
+    s = s & "    isBound = True" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Public Sub MemoUnregister()" & vbCrLf
+    s = s & "    If Not isBound Then Exit Sub" & vbCrLf
+    s = s & "    Application.OnKey MEMO_KEY" & vbCrLf
+    s = s & "    isBound = False" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Public Sub MemoToggle()" & vbCrLf
+    s = s & "    If MemoPadForm.Visible Then" & vbCrLf
+    s = s & "        If MemoPadForm.ConfirmLeave Then MemoPadForm.Hide" & vbCrLf
+    s = s & "    Else" & vbCrLf
+    s = s & "        MemoPadForm.Show vbModeless" & vbCrLf
+    s = s & "    End If" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Public Function MemoMayClose() As Boolean" & vbCrLf
+    s = s & "    Dim frm As Object" & vbCrLf
+    s = s & "    MemoMayClose = True" & vbCrLf
+    s = s & "    For Each frm In UserForms" & vbCrLf
+    s = s & "        If frm.Name = ""MemoPadForm"" Then" & vbCrLf
+    s = s & "            MemoMayClose = frm.ConfirmLeave" & vbCrLf
+    s = s & "            Exit Function" & vbCrLf
+    s = s & "        End If" & vbCrLf
+    s = s & "    Next frm" & vbCrLf
+    s = s & "End Function" & vbCrLf
+    s = s & "Public Function MemoSheet() As Worksheet" & vbCrLf
+    s = s & "    Set MemoSheet = ThisWorkbook.Worksheets(MEMO_SHEET)" & vbCrLf
+    s = s & "End Function" & vbCrLf
+    s = s & "Public Function MemoLastRow() As Long" & vbCrLf
+    s = s & "    With MemoSheet" & vbCrLf
+    s = s & "        MemoLastRow = .Cells(.Rows.Count, 1).End(xlUp).Row" & vbCrLf
+    s = s & "    End With" & vbCrLf
+    s = s & "End Function" & vbCrLf
+    s = s & "Public Function MemoWrite(ByVal rowNumber As Long, ByVal title As String, ByVal body As String, ByVal isPinned As Boolean) As Long" & vbCrLf
+    s = s & "    Dim sh As Worksheet, old As Variant, errText As String" & vbCrLf
+    s = s & "    If ThisWorkbook.ReadOnly Then Err.Raise 5, , ""アドインが読み取り専用です。""" & vbCrLf
+    s = s & "    If Len(Trim$(title)) = 0 Then Err.Raise 5, , ""件名を入力してください。""" & vbCrLf
+    s = s & "    If Len(title) > 150 Or Len(body) > 32767 Then Err.Raise 5, , ""文字数が上限を超えています。""" & vbCrLf
+    s = s & "    Set sh = MemoSheet" & vbCrLf
+    s = s & "    If rowNumber < 2 Then rowNumber = MemoLastRow + 1" & vbCrLf
+    s = s & "    old = sh.Cells(rowNumber, 1).Resize(1, 4).Value2" & vbCrLf
+    s = s & "    On Error GoTo Failed" & vbCrLf
+    s = s & "    With sh" & vbCrLf
+    s = s & "        .Cells(rowNumber, 1).NumberFormat = ""@""" & vbCrLf
+    s = s & "        .Cells(rowNumber, 2).NumberFormat = ""@""" & vbCrLf
+    s = s & "        .Cells(rowNumber, 1).Value2 = ""'"" & title" & vbCrLf
+    s = s & "        .Cells(rowNumber, 2).Value2 = ""'"" & body" & vbCrLf
+    s = s & "        .Cells(rowNumber, 3).Value2 = isPinned" & vbCrLf
+    s = s & "        .Cells(rowNumber, 4).Value2 = CDbl(Now)" & vbCrLf
+    s = s & "    End With" & vbCrLf
+    s = s & "    ThisWorkbook.Save" & vbCrLf
+    s = s & "    If Not ThisWorkbook.Saved Then Err.Raise 5, , ""保存が完了していません。""" & vbCrLf
+    s = s & "    MemoWrite = rowNumber" & vbCrLf
+    s = s & "    Exit Function" & vbCrLf
+    s = s & "Failed:" & vbCrLf
+    s = s & "    errText = Err.Description" & vbCrLf
+    s = s & "    On Error Resume Next" & vbCrLf
+    s = s & "    sh.Cells(rowNumber, 1).Resize(1, 4).Value2 = old" & vbCrLf
+    s = s & "    On Error GoTo 0" & vbCrLf
+    s = s & "    Err.Raise 5, , errText" & vbCrLf
+    s = s & "End Function" & vbCrLf
+    s = s & "Public Sub MemoDelete(ByVal rowNumber As Long)" & vbCrLf
+    s = s & "    Dim sh As Worksheet, old As Variant, errText As String" & vbCrLf
+    s = s & "    If ThisWorkbook.ReadOnly Then Err.Raise 5, , ""アドインが読み取り専用です。""" & vbCrLf
+    s = s & "    If rowNumber < 2 Then Exit Sub" & vbCrLf
+    s = s & "    Set sh = MemoSheet" & vbCrLf
+    s = s & "    old = sh.Cells(rowNumber, 1).Resize(1, 4).Value2" & vbCrLf
+    s = s & "    On Error GoTo Failed" & vbCrLf
+    s = s & "    sh.Cells(rowNumber, 1).Resize(1, 4).ClearContents" & vbCrLf
+    s = s & "    ThisWorkbook.Save" & vbCrLf
+    s = s & "    If Not ThisWorkbook.Saved Then Err.Raise 5, , ""保存が完了していません。""" & vbCrLf
+    s = s & "    Exit Sub" & vbCrLf
+    s = s & "Failed:" & vbCrLf
+    s = s & "    errText = Err.Description" & vbCrLf
+    s = s & "    On Error Resume Next" & vbCrLf
+    s = s & "    sh.Cells(rowNumber, 1).Resize(1, 4).Value2 = old" & vbCrLf
+    s = s & "    On Error GoTo 0" & vbCrLf
+    s = s & "    Err.Raise 5, , errText" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "" & vbCrLf
+    MemoEngineText = s
+End Function
+Private Function MemoFormText() As String
+    Dim s As String
+    s = s & "Option Explicit" & vbCrLf
+    s = s & "Private currentRow As Long" & vbCrLf
+    s = s & "Private isRendering As Boolean" & vbCrLf
+    s = s & "Private isDirty As Boolean" & vbCrLf
+    s = s & "Private Sub UserForm_Initialize()" & vbCrLf
+    s = s & "    currentRow = 0" & vbCrLf
+    s = s & "    RefreshNotes" & vbCrLf
+    s = s & "    ClearEditor" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub RefreshNotes(Optional ByVal selectedRow As Long = 0)" & vbCrLf
+    s = s & "    Dim sh As Worksheet, rowNumber As Long, pass As Long, isPinned As Boolean" & vbCrLf
+    s = s & "    Dim title As String, body As String, query As String, labelText As String" & vbCrLf
+    s = s & "    Set sh = MemoSheet" & vbCrLf
+    s = s & "    query = CStr(SearchBox.Value)" & vbCrLf
+    s = s & "    isRendering = True" & vbCrLf
+    s = s & "    NotesList.Clear" & vbCrLf
+    s = s & "    For pass = 1 To 2" & vbCrLf
+    s = s & "        For rowNumber = MemoLastRow To 2 Step -1" & vbCrLf
+    s = s & "            title = CStr(sh.Cells(rowNumber, 1).Value2)" & vbCrLf
+    s = s & "            If Len(title) > 0 Then" & vbCrLf
+    s = s & "                body = CStr(sh.Cells(rowNumber, 2).Value2)" & vbCrLf
+    s = s & "                isPinned = (sh.Cells(rowNumber, 3).Value2 = True)" & vbCrLf
+    s = s & "                If (pass = 1 And isPinned) Or (pass = 2 And Not isPinned) Then" & vbCrLf
+    s = s & "                    If Len(query) = 0 Or InStr(1, title & vbLf & body, query, vbTextCompare) > 0 Then" & vbCrLf
+    s = s & "                        labelText = title" & vbCrLf
+    s = s & "                        If isPinned Then labelText = ""★  "" & labelText" & vbCrLf
+    s = s & "                        NotesList.AddItem labelText" & vbCrLf
+    s = s & "                        NotesList.List(NotesList.ListCount - 1, 1) = rowNumber" & vbCrLf
+    s = s & "                        If rowNumber = selectedRow Then NotesList.ListIndex = NotesList.ListCount - 1" & vbCrLf
+    s = s & "                    End If" & vbCrLf
+    s = s & "                End If" & vbCrLf
+    s = s & "            End If" & vbCrLf
+    s = s & "        Next rowNumber" & vbCrLf
+    s = s & "    Next pass" & vbCrLf
+    s = s & "    CountLabel.Caption = NotesList.ListCount & "" 件""" & vbCrLf
+    s = s & "    isRendering = False" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub ClearEditor()" & vbCrLf
+    s = s & "    isRendering = True" & vbCrLf
+    s = s & "    currentRow = 0" & vbCrLf
+    s = s & "    TitleBox.Value = """"" & vbCrLf
+    s = s & "    BodyBox.Value = """"" & vbCrLf
+    s = s & "    PinBox.Value = False" & vbCrLf
+    s = s & "    UpdatedLabel.Caption = ""新しいメモ""" & vbCrLf
+    s = s & "    NotesList.ListIndex = -1" & vbCrLf
+    s = s & "    isDirty = False" & vbCrLf
+    s = s & "    isRendering = False" & vbCrLf
+    s = s & "    StatusLabel.Caption = ""新規メモを入力できます。""" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub LoadNote(ByVal rowNumber As Long)" & vbCrLf
+    s = s & "    Dim sh As Worksheet" & vbCrLf
+    s = s & "    Set sh = MemoSheet" & vbCrLf
+    s = s & "    isRendering = True" & vbCrLf
+    s = s & "    currentRow = rowNumber" & vbCrLf
+    s = s & "    TitleBox.Value = CStr(sh.Cells(rowNumber, 1).Value2)" & vbCrLf
+    s = s & "    BodyBox.Value = CStr(sh.Cells(rowNumber, 2).Value2)" & vbCrLf
+    s = s & "    PinBox.Value = CBool(sh.Cells(rowNumber, 3).Value2)" & vbCrLf
+    s = s & "    UpdatedLabel.Caption = ""更新 "" & Format$(sh.Cells(rowNumber, 4).Value, ""yyyy/mm/dd hh:nn"")" & vbCrLf
+    s = s & "    isDirty = False" & vbCrLf
+    s = s & "    isRendering = False" & vbCrLf
+    s = s & "    StatusLabel.Caption = ""保存済み""" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Public Function ConfirmLeave() As Boolean" & vbCrLf
+    s = s & "    Dim choice As VbMsgBoxResult" & vbCrLf
+    s = s & "    ConfirmLeave = True" & vbCrLf
+    s = s & "    If Not isDirty Then Exit Function" & vbCrLf
+    s = s & "    choice = MsgBox(""変更したメモを保存しますか？"", vbYesNoCancel + vbQuestion, ""備忘録"")" & vbCrLf
+    s = s & "    Select Case choice" & vbCrLf
+    s = s & "        Case vbYes: ConfirmLeave = SaveNote" & vbCrLf
+    s = s & "        Case vbNo" & vbCrLf
+    s = s & "            If currentRow < 2 Then" & vbCrLf
+    s = s & "                ClearEditor" & vbCrLf
+    s = s & "            Else" & vbCrLf
+    s = s & "                LoadNote currentRow" & vbCrLf
+    s = s & "            End If" & vbCrLf
+    s = s & "        Case Else: ConfirmLeave = False" & vbCrLf
+    s = s & "    End Select" & vbCrLf
+    s = s & "End Function" & vbCrLf
+    s = s & "Private Function SaveNote() As Boolean" & vbCrLf
+    s = s & "    On Error GoTo Failed" & vbCrLf
+    s = s & "    currentRow = MemoWrite(currentRow, CStr(TitleBox.Value), CStr(BodyBox.Value), CBool(PinBox.Value))" & vbCrLf
+    s = s & "    LoadNote currentRow" & vbCrLf
+    s = s & "    RefreshNotes currentRow" & vbCrLf
+    s = s & "    StatusLabel.Caption = ""保存しました。""" & vbCrLf
+    s = s & "    SaveNote = True" & vbCrLf
+    s = s & "    Exit Function" & vbCrLf
+    s = s & "Failed:" & vbCrLf
+    s = s & "    StatusLabel.Caption = Err.Description" & vbCrLf
+    s = s & "End Function" & vbCrLf
+    s = s & "Private Sub NotesList_Click()" & vbCrLf
+    s = s & "    Dim target As Long" & vbCrLf
+    s = s & "    If isRendering Or NotesList.ListIndex < 0 Then Exit Sub" & vbCrLf
+    s = s & "    target = CLng(NotesList.List(NotesList.ListIndex, 1))" & vbCrLf
+    s = s & "    If target = currentRow Then Exit Sub" & vbCrLf
+    s = s & "    If Not ConfirmLeave Then" & vbCrLf
+    s = s & "        RefreshNotes currentRow" & vbCrLf
+    s = s & "        Exit Sub" & vbCrLf
+    s = s & "    End If" & vbCrLf
+    s = s & "    LoadNote target" & vbCrLf
+    s = s & "    RefreshNotes currentRow" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub NewButton_Click()" & vbCrLf
+    s = s & "    If Not ConfirmLeave Then Exit Sub" & vbCrLf
+    s = s & "    ClearEditor" & vbCrLf
+    s = s & "    TitleBox.SetFocus" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub SaveButton_Click()" & vbCrLf
+    s = s & "    Call SaveNote" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub DeleteButton_Click()" & vbCrLf
+    s = s & "    On Error GoTo Failed" & vbCrLf
+    s = s & "    If currentRow < 2 Then Exit Sub" & vbCrLf
+    s = s & "    If MsgBox(""このメモを削除しますか？"", vbYesNo + vbQuestion + vbDefaultButton2, ""備忘録"") <> vbYes Then Exit Sub" & vbCrLf
+    s = s & "    MemoDelete currentRow" & vbCrLf
+    s = s & "    ClearEditor" & vbCrLf
+    s = s & "    RefreshNotes" & vbCrLf
+    s = s & "    StatusLabel.Caption = ""削除しました。""" & vbCrLf
+    s = s & "    Exit Sub" & vbCrLf
+    s = s & "Failed:" & vbCrLf
+    s = s & "    StatusLabel.Caption = Err.Description" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub CopyButton_Click()" & vbCrLf
+    s = s & "    Dim clip As New MSForms.DataObject" & vbCrLf
+    s = s & "    On Error GoTo Failed" & vbCrLf
+    s = s & "    clip.SetText CStr(BodyBox.Value)" & vbCrLf
+    s = s & "    clip.PutInClipboard" & vbCrLf
+    s = s & "    StatusLabel.Caption = ""本文をコピーしました。""" & vbCrLf
+    s = s & "    Exit Sub" & vbCrLf
+    s = s & "Failed:" & vbCrLf
+    s = s & "    StatusLabel.Caption = Err.Description" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub CloseButton_Click()" & vbCrLf
+    s = s & "    If ConfirmLeave Then Me.Hide" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub SearchBox_Change()" & vbCrLf
+    s = s & "    If Not isRendering Then RefreshNotes currentRow" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub TitleBox_Change()" & vbCrLf
+    s = s & "    MarkChanged" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub BodyBox_Change()" & vbCrLf
+    s = s & "    MarkChanged" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub PinBox_Click()" & vbCrLf
+    s = s & "    MarkChanged" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub MarkChanged()" & vbCrLf
+    s = s & "    If isRendering Then Exit Sub" & vbCrLf
+    s = s & "    isDirty = True" & vbCrLf
+    s = s & "    StatusLabel.Caption = ""未保存""" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub UserForm_QueryClose(Cancel As Integer, CloseMode As Integer)" & vbCrLf
+    s = s & "    If CloseMode = vbFormControlMenu Then" & vbCrLf
+    s = s & "        Cancel = True" & vbCrLf
+    s = s & "        If ConfirmLeave Then Me.Hide" & vbCrLf
+    s = s & "    End If" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub Shortcut(ByRef keyCode As MSForms.ReturnInteger, ByVal shift As Integer)" & vbCrLf
+    s = s & "    If keyCode = 77 And (shift And 6) = 6 Then" & vbCrLf
+    s = s & "        keyCode = 0" & vbCrLf
+    s = s & "        If ConfirmLeave Then Me.Hide" & vbCrLf
+    s = s & "    End If" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub SearchBox_KeyDown(ByVal keyCode As MSForms.ReturnInteger, ByVal shift As Integer)" & vbCrLf
+    s = s & "    Shortcut keyCode, shift" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub NotesList_KeyDown(ByVal keyCode As MSForms.ReturnInteger, ByVal shift As Integer)" & vbCrLf
+    s = s & "    Shortcut keyCode, shift" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub TitleBox_KeyDown(ByVal keyCode As MSForms.ReturnInteger, ByVal shift As Integer)" & vbCrLf
+    s = s & "    Shortcut keyCode, shift" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub BodyBox_KeyDown(ByVal keyCode As MSForms.ReturnInteger, ByVal shift As Integer)" & vbCrLf
+    s = s & "    Shortcut keyCode, shift" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub PinBox_KeyDown(ByVal keyCode As MSForms.ReturnInteger, ByVal shift As Integer)" & vbCrLf
+    s = s & "    Shortcut keyCode, shift" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub NewButton_KeyDown(ByVal keyCode As MSForms.ReturnInteger, ByVal shift As Integer)" & vbCrLf
+    s = s & "    Shortcut keyCode, shift" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub SaveButton_KeyDown(ByVal keyCode As MSForms.ReturnInteger, ByVal shift As Integer)" & vbCrLf
+    s = s & "    Shortcut keyCode, shift" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub DeleteButton_KeyDown(ByVal keyCode As MSForms.ReturnInteger, ByVal shift As Integer)" & vbCrLf
+    s = s & "    Shortcut keyCode, shift" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub CopyButton_KeyDown(ByVal keyCode As MSForms.ReturnInteger, ByVal shift As Integer)" & vbCrLf
+    s = s & "    Shortcut keyCode, shift" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "Private Sub CloseButton_KeyDown(ByVal keyCode As MSForms.ReturnInteger, ByVal shift As Integer)" & vbCrLf
+    s = s & "    Shortcut keyCode, shift" & vbCrLf
+    s = s & "End Sub" & vbCrLf
+    s = s & "" & vbCrLf
+    MemoFormText = s
+End Function
