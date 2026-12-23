@@ -1,0 +1,77 @@
+Option Explicit
+
+Public Sub UpgradeMemoPadClose()
+    On Error GoTo Failed
+    If ApplyMemoPadCloseFix() Then MsgBox "備忘録の終了処理を修正しました。導入用モジュールを削除して保存し、Excelを再起動してください。", vbInformation
+    Exit Sub
+Failed:
+    MsgBox Err.Description, vbExclamation, "備忘録"
+End Sub
+
+Public Function ApplyMemoPadCloseFix() As Boolean
+    Dim engine As Object, formCode As Object
+    Dim oldEngine As String, oldForm As String, newEngine As String, newForm As String
+    Dim firstLine As Long, lastLine As Long, errorNumber As Long, errorText As String
+    Dim changed As Boolean
+    If ThisWorkbook.ReadOnly Then Err.Raise 5, , "編集できるアドインを開いてください。"
+    Set engine = ThisWorkbook.VBProject.VBComponents("MemoPadEngine").CodeModule
+    Set formCode = ThisWorkbook.VBProject.VBComponents("MemoPadForm").CodeModule
+    oldEngine = engine.Lines(1, engine.CountOfLines)
+    oldForm = formCode.Lines(1, formCode.CountOfLines)
+    If InStr(1, oldEngine, "Public Function MemoFormLoaded(", vbTextCompare) > 0 Then
+        ApplyMemoPadCloseFix = True
+        Exit Function
+    End If
+    If InStr(1, oldEngine, "For Each frm In UserForms", vbTextCompare) = 0 Then Err.Raise 5, , "対象の備忘録の版を確認してください。"
+    firstLine = engine.ProcBodyLine("MemoMayClose", 0)
+    lastLine = firstLine
+    Do While StrComp(Trim$(engine.Lines(lastLine, 1)), "End Function", vbTextCompare) <> 0
+        lastLine = lastLine + 1
+        If lastLine > engine.CountOfLines Then Err.Raise 5, , "終了処理を確認できません。"
+    Loop
+    newEngine = Replace(oldEngine, engine.Lines(firstLine, lastLine - firstLine + 1), MemoCloseReplacement(), 1, 1, vbBinaryCompare)
+    firstLine = formCode.ProcBodyLine("UserForm_Initialize", 0)
+    lastLine = firstLine
+    Do While StrComp(Trim$(formCode.Lines(lastLine, 1)), "End Sub", vbTextCompare) <> 0
+        lastLine = lastLine + 1
+        If lastLine > formCode.CountOfLines Then Err.Raise 5, , "初期化処理を確認できません。"
+    Loop
+    newForm = Replace(oldForm, formCode.Lines(firstLine, lastLine - firstLine + 1), formCode.Lines(firstLine, lastLine - firstLine) & vbCrLf & "    MemoFormLoaded True" & vbCrLf & "End Sub", 1, 1, vbBinaryCompare)
+    If InStr(1, oldForm, "Sub UserForm_Terminate(", vbTextCompare) > 0 Then Err.Raise 5, , "既存の終了イベントがあるため変更していません。"
+    newForm = newForm & vbCrLf & "Private Sub UserForm_Terminate()" & vbCrLf & "    MemoFormLoaded False" & vbCrLf & "End Sub" & vbCrLf
+    On Error GoTo Failed
+    changed = True
+    ReplaceMemoCloseCode engine, newEngine
+    ReplaceMemoCloseCode formCode, newForm
+    ApplyMemoPadCloseFix = True
+    Exit Function
+Failed:
+    errorNumber = Err.Number
+    errorText = Err.Description
+    On Error Resume Next
+    If changed Then
+        ReplaceMemoCloseCode engine, oldEngine
+        ReplaceMemoCloseCode formCode, oldForm
+    End If
+    On Error GoTo 0
+    Err.Raise errorNumber, , errorText
+End Function
+
+Private Function MemoCloseReplacement() As String
+    Dim s As String
+    s = "Public Function MemoFormLoaded(Optional ByVal newState As Variant) As Boolean" & vbCrLf
+    s = s & "    Static isLoaded As Boolean" & vbCrLf
+    s = s & "    If Not IsMissing(newState) Then isLoaded = CBool(newState)" & vbCrLf
+    s = s & "    MemoFormLoaded = isLoaded" & vbCrLf
+    s = s & "End Function" & vbCrLf
+    s = s & "Public Function MemoMayClose() As Boolean" & vbCrLf
+    s = s & "    MemoMayClose = True" & vbCrLf
+    s = s & "    If MemoFormLoaded() Then MemoMayClose = MemoPadForm.ConfirmLeave" & vbCrLf
+    s = s & "End Function"
+    MemoCloseReplacement = s
+End Function
+
+Private Sub ReplaceMemoCloseCode(ByVal code As Object, ByVal source As String)
+    If code.CountOfLines > 0 Then code.DeleteLines 1, code.CountOfLines
+    code.AddFromString source
+End Sub
